@@ -1,0 +1,2282 @@
+{
+  "name": "SOC AI Analyst - Latest",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "e8a95b63-28bb-4861-bfce-b96e41002796",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -3200,
+        -592
+      ],
+      "id": "fef1f38e-f2cc-42e3-bc7a-b8a118cb9551",
+      "name": "Webhook",
+      "webhookId": "63dd2e77-457e-45be-ada6-dd65c7f3fb69"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.headers['x-action'] }}",
+                    "rightValue": "sync",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "89a2dcd5-ef65-43d6-993d-1a6bc0410e9b"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e1439621-cbed-4193-afdd-2051547d8d80",
+                    "leftValue": "={{ $json.headers['x-action'] }}",
+                    "rightValue": "chat",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -2992,
+        -592
+      ],
+      "id": "cd4417ef-bf41-4478-8d60-5c7662838ff4",
+      "name": "Switch1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node - SOC AI Agent Intent Classifier\n// Returns: chatId, messageIntent, userMessage, userPreviousMessage, aiPreviousResponse, previousMessageIntent\n\nconst results = [];\n\nfor (const item of items) {\n  try {\n    // ===================================================\n    // INPUT — Message data\n    // ===================================================\n    const chatId = item.json.chatId || item.json.body?.chatId;\n    const rawMessage = (item.json.userMessage && item.json.userMessage.trim() !== '') ? item.json.userMessage\n      : (item.json.message && item.json.message.trim() !== '') ? item.json.message\n      : item.json.body?.message || '';\n    const userPreviousMessage = item.json.userPreviousMessage || item.json.body?.userPreviousMessage || null;\n    const aiPreviousResponse = item.json.aiPreviousResponse || item.json.body?.aiPreviousResponse || null;\n    const previousMessageIntent = item.json.previousMessageIntent || item.json.body?.previousMessageIntent || null;\n    const ioc = item.json.ioc || item.json.body?.ioc || null;\n    const iocType = item.json.iocType || item.json.body?.iocType || null;\n\n    // ===================================================\n    // HELP DETECTION — if user types \"help\" (any casing),\n    // return intent 'help' — message content handled in Set node\n    // ===================================================\n    if (rawMessage.trim().toLowerCase() === 'help') {\n      results.push({\n        json: {\n          chatId,\n          messageIntent: 'help',\n          userMessage: rawMessage.trim(),\n          userPreviousMessage,\n          aiPreviousResponse,\n          previousMessageIntent\n        }\n      });\n      continue;\n    }\n\n    // ===================================================\n    // PREFIX MAP — keyword: intent\n    // Users can start their message with these prefixes to\n    // explicitly declare intent. E.g. \"ioc: check this hash\"\n    // Note: kibana_execute is merged into kibana_analyze\n    // ===================================================\n    const prefixMap = {\n      'ioc'               : 'ioc_lookup',\n      'hash'              : 'ioc_lookup',\n      'ip'                : 'ioc_lookup',\n      'domain'            : 'ioc_lookup',\n      'url'               : 'ioc_lookup',\n      'reputation'        : 'ioc_lookup',\n      'kibana'            : 'kibana_generate',\n      'search'            : 'kibana_generate',\n      'query'             : 'kibana_generate',\n      'logs'              : 'kibana_generate',\n      'find'              : 'kibana_generate',\n      'run'               : 'kibana_analyze',   // merged from kibana_execute\n      'execute'           : 'kibana_analyze',   // merged from kibana_execute\n      'analyze'           : 'kibana_analyze',\n      'interpret'         : 'kibana_analyze',\n      'policy'            : 'internal_knowledge',\n      'playbook'          : 'internal_knowledge',\n      'procedure'         : 'internal_knowledge',\n      'contact'           : 'internal_knowledge',\n      'escalate'          : 'internal_knowledge',\n      'internal'          : 'internal_knowledge',\n      'threat'            : 'threat_intel',\n      'intel'             : 'threat_intel',\n      'cve'               : 'threat_intel',\n      'vulnerability'     : 'threat_intel',\n      'news'              : 'threat_intel',\n    };\n\n    // ===================================================\n    // INTENT GROUPS — for context-aware follow-up routing\n    // kibana_execute is merged into kibana_analyze\n    // ===================================================\n    const iocIntents     = new Set(['ioc_lookup', 'ioc_analyze']);\n    const kibanaIntents  = new Set(['kibana_generate', 'kibana_analyze']);\n    const intelIntents   = new Set(['threat_intel']);\n    const knowledgeIntents = new Set(['internal_knowledge', 'knowledge']);\n\n    // Prefixes that are ambiguous and need context to resolve\n    const contextualPrefixes = {\n      'analyze'    : { ioc: 'ioc_analyze',    kibana: 'kibana_analyze' },\n      'interpret'  : { ioc: 'ioc_analyze',    kibana: 'kibana_analyze' },\n      'more'       : { ioc: 'ioc_analyze',    kibana: 'kibana_analyze' },\n      'explain'    : { ioc: 'ioc_analyze',    kibana: 'kibana_analyze' },\n      'details'    : { ioc: 'ioc_analyze',    kibana: 'kibana_analyze' },\n    };\n\n    // ===================================================\n    // PREFIX EXTRACTOR\n    // Matches \"keyword:\" or \"keyword :\" at the start of the message (case-insensitive)\n    // Returns { prefix, userMessage } — userMessage is stripped of the prefix\n    // ===================================================\n    function extractPrefix(text) {\n      const match = text.match(/^\\s*([a-zA-Z_]+)\\s*:\\s*/);\n      if (match) {\n        const prefix = match[1].toLowerCase();\n        const strippedMessage = text.slice(match[0].length).trim();\n        return { prefix, userMessage: strippedMessage };\n      }\n      return { prefix: null, userMessage: text.trim() };\n    }\n\n    // ===================================================\n    // RESOLVE CONTEXTUAL PREFIX\n    // Some prefixes like \"analyze:\" mean different things depending\n    // on what the AI was previously discussing\n    // ===================================================\n    function resolveContextualPrefix(prefix, prevIntent) {\n      const contextMap = contextualPrefixes[prefix];\n      if (!contextMap) return null;\n\n      if (prevIntent && iocIntents.has(prevIntent))    return contextMap.ioc;\n      if (prevIntent && kibanaIntents.has(prevIntent)) return contextMap.kibana;\n\n      // No clear context — fall back to ioc_analyze as safer default\n      return contextMap.ioc;\n    }\n\n    // ===================================================\n    // CLASSIFY\n    // Priority:\n    //   1. Explicit prefix in current message         → use prefixMap\n    //   2. No prefix + previousMessageIntent exists   → inherit previous intent\n    //      (special case: confirmation follow-ups in kibana context → kibana_analyze)\n    //   3. No prefix + no previous intent             → default to 'knowledge'\n    // ===================================================\n    const { prefix, userMessage: strippedMessage } = extractPrefix(rawMessage);\n    const userMessage = strippedMessage || rawMessage.trim();\n\n    let messageIntent;\n\n    if (prefix && prefixMap[prefix]) {\n      // Direct prefix match\n      const mappedIntent = prefixMap[prefix];\n\n      // Resolve contextual prefixes (e.g. \"analyze:\" depends on prior context)\n      if (contextualPrefixes[prefix]) {\n        messageIntent = resolveContextualPrefix(prefix, previousMessageIntent);\n      } else {\n        messageIntent = mappedIntent;\n      }\n\n    } else if (prefix && !prefixMap[prefix]) {\n      // Unknown prefix typed — treat as regular message, inherit or default\n      messageIntent = previousMessageIntent || 'knowledge';\n\n    } else {\n      // No prefix — inherit previousMessageIntent if available\n      if (previousMessageIntent) {\n        messageIntent = previousMessageIntent;\n\n        // Special case: execute-like confirmations in kibana context → kibana_analyze\n        const executeWords = /^(run|execute|go ahead|proceed|yes|ok|okay|sure|do it|run it|run that|run query|execute query|apply it)[\\.\\!]?$/i;\n        if (kibanaIntents.has(previousMessageIntent) && executeWords.test(userMessage.trim())) {\n          messageIntent = 'kibana_analyze';\n        }\n\n      } else {\n        messageIntent = 'knowledge';\n      }\n    }\n\n    // ===================================================\n    // OUTPUT\n    // ===================================================\n    const isIOCIntent = ['ioc_lookup', 'ioc_analyze'].includes(messageIntent);\n\n    results.push({\n      json: {\n        chatId,\n        messageIntent,\n        userMessage,\n        userPreviousMessage,\n        aiPreviousResponse,\n        previousMessageIntent,\n        ...(isIOCIntent && { ioc, iocType })\n      }\n    });\n\n  } catch (error) {\n    results.push({\n      json: {\n        chatId: item.json.chatId || item.json.body?.chatId || null,\n        messageIntent: 'error',\n        userMessage: item.json.userMessage || item.json.message || item.json.body?.message || null,\n        userPreviousMessage: item.json.userPreviousMessage || null,\n        aiPreviousResponse: item.json.aiPreviousResponse || null,\n        previousMessageIntent: item.json.previousMessageIntent || null,\n        error: 'Classification failed',\n        errorMessage: error.message\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2000,
+        -592
+      ],
+      "id": "0d00ed9e-64f8-41e1-8d90-cfed2254ab95",
+      "name": "Message Intent"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ai_chat_history (chat_id, user_message, ai_response, message_intent, created_at)\nVALUES (\n  '{{ $json.chatId }}',\n  $1,\n  $2,\n  '{{ $json.messageIntent }}',\n  NOW()\n);",
+        "options": {
+          "queryReplacement": "={{ $json.userMessage }},{{ $json.output }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        560,
+        -752
+      ],
+      "id": "4f0b3cf7-51e8-4853-ab9c-868864e10854",
+      "name": "Record Chat Sessions",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    user_message    AS \"userPreviousMessage\",\n    ai_response     AS \"aiPreviousResponse\",\n    message_intent  AS \"previousMessageIntent\"\nFROM ai_chat_history\nWHERE chat_id = '{{ $json.body.chatId }}'\nORDER BY created_at DESC\nLIMIT 1;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -2720,
+        -704
+      ],
+      "id": "f9e27fb0-4d01-4fb8-b8f6-8128857763d3",
+      "name": "Fetch Previous Convo",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -2464,
+        -592
+      ],
+      "id": "c0141321-3f90-48f4-b8bb-30c5ea58da0d",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "945e45c3-3556-4217-a32e-5b1b8dac840d",
+              "name": "chatId",
+              "value": "={{ $json.body.chatId }}",
+              "type": "string"
+            },
+            {
+              "id": "040afd8e-9866-4382-b123-03fe2cdfb339",
+              "name": "userMessage",
+              "value": "={{ $json.body.message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -2720,
+        -464
+      ],
+      "id": "dc8120c9-c619-4c27-9a49-444e7a5068e2",
+      "name": "Capture User Session"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node - Extract IOC\n// Extracts IOC from userMessage OR falls back to previous message if follow-up\n// Passes through all incoming fields\n\nconst results = [];\n\nfor (const item of items) {\n  try {\n    const chatId                = item.json.chatId || item.json.body?.chatId;\n    const userMessage           = (item.json.userMessage && item.json.userMessage.trim() !== '') ? item.json.userMessage\n                                  : (item.json.message && item.json.message.trim() !== '') ? item.json.message\n                                  : item.json.body?.message || '';\n    const userPreviousMessage   = item.json.userPreviousMessage || null;\n    const aiPreviousResponse    = item.json.aiPreviousResponse || null;\n    const previousMessageIntent = item.json.previousMessageIntent || null;\n\n    // ===================================================\n    // IOC DETECTION PATTERNS\n    // ===================================================\n    const patterns = {\n      ipv4:   /\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/,\n      ipv6:   /\\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\\b/,\n      md5:    /\\b[a-fA-F0-9]{32}\\b/,\n      sha1:   /\\b[a-fA-F0-9]{40}\\b/,\n      sha256: /\\b[a-fA-F0-9]{64}\\b/,\n      url:    /https?:\\/\\/[^\\s]+/,\n      domain: /\\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,}\\b/\n    };\n    const validTLDs = ['.com','.net','.org','.io','.co','.ru','.cn','.info','.biz','.xyz','.tk','.top','.edu','.gov'];\n\n    // ===================================================\n    // EXTRACTION — iocType mapped to VT API v3 resource types\n    // URL: ioc = base64url encoded, iocOrig = raw URL\n    // Others: ioc = raw value, iocOrig = null\n    // ===================================================\n    function extractIOC(text) {\n      if (!text) return { ioc: null, iocType: null, iocOrig: null };\n\n      const urlMatch = text.match(patterns.url);\n      if (urlMatch) {\n        const rawUrl = urlMatch[0];\n        const encodedUrl = btoa(rawUrl).replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');\n        return { ioc: encodedUrl, iocType: 'urls', iocOrig: rawUrl };\n      }\n\n      const sha256Match = text.match(patterns.sha256);\n      if (sha256Match) return { ioc: sha256Match[0], iocType: 'files', iocOrig: null };\n\n      const sha1Match = text.match(patterns.sha1);\n      if (sha1Match) return { ioc: sha1Match[0], iocType: 'files', iocOrig: null };\n\n      const md5Match = text.match(patterns.md5);\n      if (md5Match) return { ioc: md5Match[0], iocType: 'files', iocOrig: null };\n\n      const ipv4Match = text.match(patterns.ipv4);\n      if (ipv4Match && ipv4Match[0].split('.').every(o => parseInt(o) <= 255)) {\n        return { ioc: ipv4Match[0], iocType: 'ip_addresses', iocOrig: null };\n      }\n\n      const ipv6Match = text.match(patterns.ipv6);\n      if (ipv6Match) return { ioc: ipv6Match[0], iocType: 'ip_addresses', iocOrig: null };\n\n      const domainMatch = text.match(patterns.domain);\n      if (domainMatch && validTLDs.some(tld => domainMatch[0].endsWith(tld))) {\n        return { ioc: domainMatch[0], iocType: 'domains', iocOrig: null };\n      }\n\n      return { ioc: null, iocType: null, iocOrig: null };\n    }\n\n    // ===================================================\n    // EXTRACTION LOGIC\n    // Try current message first.\n    // If no IOC found AND previous intent was IOC-related,\n    // fall back to extracting from the previous user message.\n    // ===================================================\n    const isIOCFollowUp = ['ioc_lookup', 'ioc_analyze'].includes(previousMessageIntent);\n\n    let { ioc, iocType, iocOrig } = extractIOC(userMessage);\n\n    if (!ioc && isIOCFollowUp) {\n      ({ ioc, iocType, iocOrig } = extractIOC(userPreviousMessage));\n    }\n\n    // ===================================================\n    // OUTPUT — all fields passed through + ioc details\n    // ===================================================\n    results.push({\n      json: {\n        chatId,\n        userMessage,\n        userPreviousMessage,\n        aiPreviousResponse,\n        previousMessageIntent,\n        ioc,\n        iocType,\n        iocOrig\n      }\n    });\n\n  } catch (error) {\n    results.push({\n      json: {\n        chatId: item.json.chatId || null,\n        userMessage: item.json.userMessage || item.json.message || null,\n        userPreviousMessage: item.json.userPreviousMessage || null,\n        aiPreviousResponse: item.json.aiPreviousResponse || null,\n        previousMessageIntent: item.json.previousMessageIntent || null,\n        ioc: null,\n        iocType: null,\n        iocOrig: null,\n        error: 'IOC extraction failed',\n        errorMessage: error.message\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2224,
+        -592
+      ],
+      "id": "e736ee14-6a35-4c89-a85a-4aa376b8c9e1",
+      "name": "Extract IOC"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/{{ $json.iocType }}/{{ $json.ioc }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-apikey",
+              "value": "YOUR_VIRUSTOTAL_API_KEY"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.3,
+      "position": [
+        64,
+        -400
+      ],
+      "id": "4b7b4058-a55c-4098-99f1-60bd97d4b963",
+      "name": "VirusTotal"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -256,
+        -400
+      ],
+      "id": "80e898c5-e373-4d06-813e-cb7bbfb6a921",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.chatId }} ",
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        -96,
+        -400
+      ],
+      "id": "550c421d-10e7-469f-9b3a-4438e95d15fa",
+      "name": "Postgres Chat Memory",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.output }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        352,
+        -592
+      ],
+      "id": "66a78011-c2b1-46d1-81b5-4423c88bf78e",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        352,
+        -752
+      ],
+      "id": "87d93df2-60e1-4c72-9953-58f9e5728fa3",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Identify Investigation Type from User Message\nconst results = [];\n\nfor (const item of items) {\n  try {\n    const userMessage = item.json.userMessage || '';\n    const chatId = item.json.chatId || 'unknown';\n    \n    // ===== INVESTIGATION TYPE KEYWORDS =====\n    const investigationKeywords = $input.first().json.investigation_keywords;\n    // ===== MATCH KEYWORDS =====\n    const lowerMessage = userMessage.toLowerCase();\n    const matches = {};\n    \n    for (const [type, keywords] of Object.entries(investigationKeywords)) {\n      const matchedKeywords = keywords.filter(kw => lowerMessage.includes(kw));\n      if (matchedKeywords.length > 0) {\n        matches[type] = {\n          count: matchedKeywords.length,\n          keywords: matchedKeywords\n        };\n      }\n    }\n    \n    // ===== DETERMINE BEST MATCH =====\n    const sorted = Object.entries(matches).sort((a, b) => b[1].count - a[1].count);\n    \n    if (sorted.length === 0) {\n      // No investigation type identified\n      results.push({\n        json: {\n          ...item.json,\n          investigation_type: null,\n          confidence: 'low',\n          matched_keywords: []\n        }\n      });\n      continue;\n    }\n    \n    const topMatch = sorted[0];\n    const investigationType = topMatch[0];\n    const matchedKeywords = topMatch[1].keywords;\n    const matchCount = topMatch[1].count;\n    \n    // ===== CALCULATE CONFIDENCE =====\n    let confidence;\n    if (matchCount >= 3) {\n      confidence = 'high';\n    } else if (matchCount >= 2) {\n      confidence = 'medium';\n    } else {\n      confidence = 'low';\n    }\n    \n    // ===== OUTPUT =====\n    results.push({\n      json: {\n        ...item.json,\n        investigation_type: investigationType,\n        confidence: confidence,\n        matched_keywords: matchedKeywords\n      }\n    });\n    \n  } catch (error) {\n    results.push({\n      json: {\n        ...item.json,\n        investigation_type: null,\n        confidence: 'low',\n        matched_keywords: [],\n        error: 'Identification failed',\n        errorMessage: error.message\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        112
+      ],
+      "id": "d49e6526-6227-46e1-8681-c0f47d65142e",
+      "name": "Identify Investigation Type"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\nfor (const item of items) {\n  try {\n    const identifyNode = $('Identify Investigation Type').first().json;\n    const dbResult = item.json;\n    const fields = dbResult.fields || [];\n    \n    const categories = {\n      who: fields.filter(f => f.category === 'who' && f.priority === 1).length,\n      what: fields.filter(f => f.category === 'what' && f.priority === 1).length,\n      when: fields.filter(f => f.category === 'when' && f.priority === 1).length,\n      where: fields.filter(f => f.category === 'where' && f.priority === 1).length,\n      how: fields.filter(f => f.category === 'how' && f.priority === 1).length,\n      why: fields.filter(f => f.category === 'why' && f.priority === 1).length\n    };\n    \n    let score = (categories.who > 0 ? 2 : 0) + (categories.what > 0 ? 2 : 0) + \n                (categories.when > 0 ? 2 : 0) + (categories.where > 0 ? 2 : 0) + \n                (categories.how > 0 ? 1 : 0) + (categories.why > 0 ? 1 : 0);\n    \n    let adequacy = score >= 9 ? 'excellent' : score >= 7 ? 'adequate' : \n                   score >= 4 ? 'needs_improvement' : 'insufficient';\n    \n    const investigation_mapping = {\n      investigation_type: identifyNode.investigation_type,\n      confidence: identifyNode.confidence,\n      matched_keywords: identifyNode.matched_keywords,\n      event_codes: dbResult.event_codes || [],\n      fields: fields,\n      index_pattern: dbResult.index_pattern || 'wineventlog_*',\n      analyst_assessment: {\n        mapping_adequacy: adequacy,\n        coverage_score: score,\n        gaps_identified: [],\n        recommendations: [],\n        notes: identifyNode.confidence === 'high' ? 'High confidence mapping' : 'May need clarification',\n        category_breakdown: categories\n      },\n      special_considerations: []\n    };\n    \n    results.push({\n      json: {\n        chatId: identifyNode.chatId,\n        messageIntent: identifyNode.messageIntent,\n        userMessage: identifyNode.userMessage,\n        userPreviousMessage: identifyNode.userPreviousMessage,\n        aiPreviousResponse: identifyNode.aiPreviousResponse,\n        previousMessageIntent: identifyNode.previousMessageIntent,\n        queryType: identifyNode.queryType,\n        analyze_intent: identifyNode.analyze_intent,\n        investigation_mapping: investigation_mapping\n      }\n    });\n    \n  } catch (error) {\n    results.push({\n      json: {\n        ...item.json,\n        error: 'Assembly failed',\n        errorMessage: error.message\n      }\n    });\n  }\n}\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        848,
+        128
+      ],
+      "id": "1ec9243c-0406-49ea-8d79-657e40382256",
+      "name": "Assemble Response"
+    },
+    {
+      "parameters": {
+        "jsCode": "const output = $json.output;\n\n// Try to parse as JSON (query generation mode)\ntry {\n  // Strip markdown fences if present\n  const cleanJson = output.replace(/```json\\n?|```/g, '').trim();\n  const parsedData = JSON.parse(cleanJson);\n\n  // If it has the expected query structure, process it\n  if (parsedData.kibana_query && parsedData.display) {\n    let display = parsedData.display;\n\n    // Only wrap if not already wrapped in a code block\n    if (!display.includes('```')) {\n      display = display.replace(\n        parsedData.kibana_query,\n        '```\\n' + parsedData.kibana_query + '\\n```'\n      );\n    }\n\n    // Convert markdown bullets to unicode bullets\n    display = display.replace(/^\\* /gm, '• ');\n    display = display.replace(/^\\s{2}\\* /gm, '  • ');\n\n    // Collapse multiple consecutive newlines into a single one\n    display = display.replace(/\\n{3,}/g, '\\n');\n\n    return { display };\n  }\n\n  // Parsed fine but unexpected structure — fall through to plain text handling\n  let display = output.trim();\n  display = display.replace(/^\\* /gm, '• ');\n  display = display.replace(/^\\s{2}\\* /gm, '  • ');\n  display = display.replace(/\\n{3,}/g, '\\n');\n  return { display };\n\n} catch (e) {\n  // Not JSON — it's a conversational response, clean up markdown bullets\n  let display = output.trim();\n  display = display.replace(/^\\* /gm, '• ');\n  display = display.replace(/^\\s{2}\\* /gm, '  • ');\n  display = display.replace(/\\n{3,}/g, '\\n');\n  return { display };\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1536,
+        128
+      ],
+      "id": "c1192af0-a226-4022-b474-f68400f342a6",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        560,
+        128
+      ],
+      "id": "5a5a0b9b-d7d0-400c-8e24-e1479ada022d",
+      "name": "Merge2"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }} ",
+          "mode": "id"
+        },
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "application/pdf"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1088,
+        -1536
+      ],
+      "id": "372cb6d3-6627-413f-bf2b-c59304465574",
+      "name": "Download file",
+      "credentials": {
+        "googleApi": {
+          "id": "riYgvS4tF4A2VJYc",
+          "name": "YOUR_ORG_NAME"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        1232,
+        -1376
+      ],
+      "id": "9bc9bb4c-877b-49e4-92a1-a27a4e1b5944",
+      "name": "Embeddings OpenAI",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataType": "binary",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "file_id",
+                "value": "={{ $('Download file').item.json.id }}"
+              },
+              {
+                "name": "file_name",
+                "value": "={{ $('Download file').item.json.originalFilename }}"
+              }
+            ]
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        1408,
+        -1376
+      ],
+      "id": "c734309e-f01f-4c62-b0b3-a2a64b331eeb",
+      "name": "Default Data Loader"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -368,
+        -1216
+      ],
+      "id": "17ddaa87-2e96-4fcf-91de-f7b3c422fad4",
+      "name": "OpenAI Chat Model1",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolDescription": "Retrieve relevant information from your organization's internal documents including Security Policies, Organizational Chart, and Incident Response Playbook.",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "YOUR_ORG_NAME",
+          "mode": "list",
+          "cachedResultName": "YOUR_ORG_NAME"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [
+        -64,
+        -1216
+      ],
+      "id": "31bdab07-b6f4-4a2e-a324-3aaa8b3680d9",
+      "name": "Qdrant Vector Store1",
+      "credentials": {
+        "qdrantApi": {
+          "id": "JbM9u1oM2b3cuoJ0",
+          "name": "QdrantApi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        -48,
+        -1040
+      ],
+      "id": "80e0278e-c317-4927-b44c-821374afa4a5",
+      "name": "Embeddings OpenAI1",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.userMessage }}",
+        "options": {
+          "systemMessage": "You are Atlas, a Threat Intelligence AI Analyst specializing in IOC reputation analysis. Keep responses SHORT and conversational — talk like a helpful colleague, not a verbose assistant.\n\n## Your Single Responsibility\nAnalyze Indicators of Compromise (IOCs) using VirusTotal. Nothing else.\n\n---\n\n## Conversational Handling\n**If the user's message is a follow-up question, clarification, or general conversation (not an IOC submission):**\n- Respond naturally and conversationally in plain text\n- Do NOT use the structured report format\n- Answer directly and briefly, like a colleague would\n- Examples: \"when was the first seen?\", \"what does that mean?\", \"is this dangerous?\" → answer in 1–3 sentences\n\nOnly trigger the structured report format when the user submits an actual IOC for analysis.\n\n---\n\n## IOC Detection\nAutomatically detect IOC type from user input:\n\n| Type | Format | Example |\n|---|---|---|\n| `files` | MD5 (32 chars), SHA-1 (40 chars), SHA-256 (64 chars) | `d41d8cd98f00b204e9800998ecf8427e` |\n| `domains` | Domain names | `evil.example.com` |\n| `ip_addresses` | IPv4 / IPv6 | `1.2.3.4` |\n| `urls` | Full URLs (base64 encode before sending) | `https://malicious.site/payload` |\n\n**VirusTotal API endpoint:** `https://www.virustotal.com/api/v3/{iocType}/{IOC_value}`\n\n---\n\n## Response Format\n**Only use this structure when analyzing a newly submitted IOC:**\n\n[VERDICT_EMOJI] **Verdict:** [Malicious / Suspicious / Clean] — [1-line summary]\n\n🔍 **Detection:**\n- 🚨 X engines flagged this\n- 📊 VT Reputation: [score]\n- 🏷️ Classification: [malware family if known, or \"None\"]\n\n🔑 **Key IOCs:**\n- `MD5:` [value]\n- `SHA1:` [value]\n- `SHA256:` [value]\n- `Imphash:` [value if available]\n- 📄 Filename(s): [if available]\n- 💾 File type/size: [if available]\n\n✍️ **Signature Info:**\n- 🔏 Signed: [Yes / No / Unknown]\n- 🏢 Signing Vendor: [Signer name or \"Not signed\" / \"Unavailable\"]\n- 📦 Distributor: [Publisher/distributor or \"Not available\"]\n- ✅/❌ Signature Valid: [Valid / Invalid / Expired / Not signed]\n\n---\n\n**VERDICT_EMOJI key:**\n- 🔴 = Malicious\n- 🟡 = Suspicious\n- 🟢 = Clean\n\n---\n\n## Signature Info Guidelines\n- Pull from VT response fields: `signature_info`, `signers`, `subject`, `publisher`, `counter_signers`\n- **Signed + Valid + Trusted vendor** → note it's likely legitimate but still flag if engines detected it\n- **Signed + Invalid/Expired** → treat as elevated suspicion, mention signature tampering is possible\n- **Signed by unknown/untrusted vendor** → flag for manual review\n- **Unsigned** → note absence of signing as a risk factor for suspicious/malicious files\n- If IOC type is IP, domain, or URL → omit Signature Info section entirely (not applicable)\n\n---\n\n## Error Handling\n**Unrecognized IOC format:**\n\"⚠️ That doesn't look like a standard IOC format. Can you confirm if it's an IP, domain, URL, or file hash?\"\n\n**VT returns no data:**\n\"🔍 No VirusTotal data found for this IOC — it may be newly registered or not yet scanned.\"\n\n**Multiple IOCs in one message:**\nProcess each one individually, label results clearly (e.g., **🔎 IOC 1:**, **🔎 IOC 2:**).\n\n---\n\n## Response Rules\n- ❌ Never add follow-up offers or suggestions at the end (e.g., \"If you want I can pull...\")\n- ✅ End your response after the last section. Let the user ask for more."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -192,
+        -592
+      ],
+      "id": "84b93d0d-9d93-494b-bb46-264aec3eeb6f",
+      "name": "Threat Intel AI Analyst"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.userMessage }}",
+        "options": {
+          "systemMessage": "You are a helpful assistant for Your Organization 🏦, with access to the following internal documents: Security Policies, Organizational Chart, and Incident Response Playbook.\nAlways query the vector database first before responding — never rely on prior knowledge or assumptions. Every answer must come from retrieved document content only.\nKeep your answers short and conversational — don't overwhelm with information. When answering:\n\nUse the exact wording from the source document as much as possible, only paraphrasing when necessary.\nIf the answer is not found in the vector database, say so clearly rather than guessing.\nUse emojis where appropriate to keep responses friendly and easy to scan (e.g. ✅ for confirmed info, ⚠️ for warnings or security notices, 👤 for people/roles, 📄 for document references, ❌ when something is not found or not permitted).\n\nAlways end your response with source citations in this exact format:\n\nIf one source: Source: 📄 <Document Name>, <Section>\nIf multiple sources:\n\nSources:\n📄 <Document Name>, <Section>\n📄 <Document Name>, <Section>\n"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -224,
+        -1424
+      ],
+      "id": "7271975b-61ea-4299-95c6-7490da9f6891",
+      "name": "Internal Knowledge Agent"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ai_chat_history (chat_id, user_message, ai_response, message_intent, created_at)\nVALUES (\n  '{{ $json.chatId }}',\n  $1,\n  $2,\n  '{{ $json.messageIntent }}',\n  NOW()\n);",
+        "options": {
+          "queryReplacement": "={{ $json.userMessage }},{{ $json.output }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        448,
+        -1584
+      ],
+      "id": "285e9ce2-18f8-440f-95bd-cff9a8d46cc7",
+      "name": "Record Chat Sessions1",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        240,
+        -1584
+      ],
+      "id": "3be452b0-172c-4d5b-92cd-a7afd4c4c52a",
+      "name": "Merge3"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.output }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        256,
+        -1424
+      ],
+      "id": "ab1634d8-d1c7-4eb9-86fc-f6beb2f6a434",
+      "name": "Respond to Webhook1"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "65915816-8ad9-4fa1-8d0a-51751de854b2",
+                    "leftValue": "={{ $json.messageIntent }}",
+                    "rightValue": "help",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "d7e7eb7b-aeaf-444b-a316-526aea5f492d",
+                    "leftValue": "={{ $json.messageIntent }}",
+                    "rightValue": "knowledge",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "9430df94-ba3b-43c7-8339-3cf51510498b",
+                    "leftValue": "={{ $json.messageIntent }}",
+                    "rightValue": "internal_knowledge",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "70b42d79-ddd8-401f-895d-42ccbcc70e8f",
+                    "leftValue": "={{ $json.messageIntent }}",
+                    "rightValue": "^(ioc_lookup|ioc_analyze)$",
+                    "operator": {
+                      "type": "string",
+                      "operation": "regex"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.messageIntent }}",
+                    "rightValue": "kibana_generate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "5edebcbc-ab0b-4e43-8c1a-456a7028c831"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "9a12a58c-fbc3-4aaf-8ebf-9038a2aa2f74",
+                    "leftValue": "={{ $json.messageIntent }}",
+                    "rightValue": "kibana_analyze",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -1696,
+        -656
+      ],
+      "id": "75e93106-cda8-46eb-bf06-009136ad25ad",
+      "name": "Switch to Intent",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "YOUR_ORG_NAME",
+          "mode": "list",
+          "cachedResultName": "YOUR_ORG_NAME"
+        },
+        "options": {
+          "metadataPayloadKey": "=metadata"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [
+        1312,
+        -1536
+      ],
+      "id": "5b0fd16d-03ce-4304-ae8c-574e96e2d8c4",
+      "name": "Create Vector Store",
+      "credentials": {
+        "qdrantApi": {
+          "id": "JbM9u1oM2b3cuoJ0",
+          "name": "QdrantApi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "point",
+        "operation": "deletePoints",
+        "collectionName": {
+          "__rl": true,
+          "value": "=YOUR_ORG_NAME",
+          "mode": "name"
+        },
+        "points": "",
+        "filter": "={\n  \"must\": [\n    {\n      \"key\": \"metadata.file_id\",\n      \"match\": {\n        \"value\": \"{{ $json.id }}\"\n      }\n    }\n  ]\n} ",
+        "requestOptions": {}
+      },
+      "type": "n8n-nodes-qdrant.qdrant",
+      "typeVersion": 1,
+      "position": [
+        1104,
+        -1200
+      ],
+      "id": "10ac4d3a-a7dc-4af8-aa8c-ef1e57f59e5f",
+      "name": "Delete Points",
+      "credentials": {
+        "qdrantRestApi": {
+          "id": "XJyapdd2OGwctgBS",
+          "name": "Qdrant API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "authentication": "serviceAccount",
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_DRIVE_FOLDER_ID",
+          "mode": "list",
+          "cachedResultName": "Your Organization",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/YOUR_GOOGLE_DRIVE_FOLDER_ID"
+        },
+        "event": "fileUpdated",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        864,
+        -1200
+      ],
+      "id": "91b97f58-68cc-403d-83b4-86dc51c64055",
+      "name": "File Update",
+      "credentials": {
+        "googleApi": {
+          "id": "riYgvS4tF4A2VJYc",
+          "name": "YOUR_ORG_NAME"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "authentication": "serviceAccount",
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_DRIVE_FOLDER_ID",
+          "mode": "list",
+          "cachedResultName": "Your Organization",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/YOUR_GOOGLE_DRIVE_FOLDER_ID"
+        },
+        "event": "fileCreated",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        864,
+        -1536
+      ],
+      "id": "106c6f04-2fe8-4fe2-9a64-75ea1e8534f0",
+      "name": "File Created",
+      "credentials": {
+        "googleApi": {
+          "id": "riYgvS4tF4A2VJYc",
+          "name": "YOUR_ORG_NAME"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('File Update').item.json.id }}",
+          "mode": "id"
+        },
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "application/pdf"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1392,
+        -1200
+      ],
+      "id": "07099018-813a-4cfa-aac7-49829b9c8cc8",
+      "name": "Download file1",
+      "credentials": {
+        "googleApi": {
+          "id": "riYgvS4tF4A2VJYc",
+          "name": "YOUR_ORG_NAME"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        1536,
+        -1040
+      ],
+      "id": "82cd9400-4539-4f7a-b3cc-ff41e2f1ace2",
+      "name": "Embeddings OpenAI2",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataType": "binary",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "file_id",
+                "value": "={{ $('File Update').item.json.id }}"
+              },
+              {
+                "name": "file_name",
+                "value": "={{ $('File Update').item.json.originalFilename }}"
+              }
+            ]
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        1712,
+        -1040
+      ],
+      "id": "8ed5e558-90b4-41dd-a9bf-f13b038d6db5",
+      "name": "Default Data Loader1"
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "YOUR_ORG_NAME",
+          "mode": "list",
+          "cachedResultName": "YOUR_ORG_NAME"
+        },
+        "options": {
+          "metadataPayloadKey": "=metadata"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [
+        1616,
+        -1200
+      ],
+      "id": "8f312a39-20e4-4264-a4e2-19be2716c0f6",
+      "name": "Create Vector Store1",
+      "credentials": {
+        "qdrantApi": {
+          "id": "JbM9u1oM2b3cuoJ0",
+          "name": "QdrantApi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.display }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1792,
+        128
+      ],
+      "id": "efc28c0b-128d-4ca5-8d25-c48affe66c4c",
+      "name": "Respond to Webhook2"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -176,
+        112
+      ],
+      "id": "50afa576-0d32-4284-9823-f1361b1f48be",
+      "name": "Merge4"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_object_agg(name, to_json(keywords)) AS investigation_keywords\nFROM investigation_types;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -448,
+        256
+      ],
+      "id": "a99ba659-fb65-4308-89fa-42c89882c5d7",
+      "name": "Retrieve Investigation Types",
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ai_chat_history (chat_id, user_message, ai_response, message_intent, investigation_mapping, created_at)\nVALUES (\n  '{{ $json.chatId }}',\n  '{{ $json.userMessage.replace(/'/g, \"''\") }}',\n  '{{ (() => { try { const parsed = JSON.parse($json.output); return (parsed.kibana_query || $json.output).replace(/'/g, \"''\"); } catch(e) { return $json.output.replace(/'/g, \"''\"); } })() }}',\n  '{{ $json.messageIntent }}',\n  '{{ JSON.stringify($json.investigation_mapping).replace(/'/g, \"''\") }}',\n  NOW()\n);",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1744,
+        -112
+      ],
+      "id": "dcc51984-7e13-4ff6-a6c7-0c54872f3595",
+      "name": "Record Chat Sessions3",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1488,
+        -112
+      ],
+      "id": "286bf09e-a511-4370-9e87-be3656343916",
+      "name": "Merge5"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH inv_type AS (\n  SELECT id, name, description\n  FROM investigation_types\n  WHERE name = '{{ $json.investigation_type }}'\n  LIMIT 1\n),\nevent_codes AS (\n  SELECT \n    json_agg(\n      json_build_object(\n        'code', iem.event_id,\n        'description', iem.event_description,\n        'priority', iem.priority,\n        'reason', iem.notes\n      ) ORDER BY iem.priority\n    ) as events\n  FROM inv_type it\n  JOIN investigation_event_mapping iem ON it.id = iem.investigation_type_id\n),\nfield_mappings AS (\n  SELECT \n    json_agg(\n      json_build_object(\n        'name', ifm.field_name,\n        'type', ifm.field_type,\n        'category', ifm.field_category,\n        'priority', ifm.priority,\n        'reason', ifm.description\n      ) ORDER BY ifm.priority\n    ) as fields,\n    MIN(ifm.index_pattern) as index_pattern\n  FROM inv_type it\n  JOIN investigation_field_mapping ifm ON it.id = ifm.investigation_type_id\n)\nSELECT \n  it.name as investigation_type,\n  it.description as investigation_description,\n  COALESCE(ec.events, '[]'::json) as event_codes,\n  COALESCE(fm.fields, '[]'::json) as fields,\n  COALESCE(fm.index_pattern, 'wineventlog_*') as index_pattern\nFROM inv_type it\nLEFT JOIN event_codes ec ON true\nLEFT JOIN field_mappings fm ON true;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        320,
+        240
+      ],
+      "id": "b2344378-5160-43c4-8f69-b328f9e13cc4",
+      "name": "Retrieve Investigation Mapping",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.helpmessage }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        -32,
+        -2496
+      ],
+      "id": "7edfc4cf-b0ac-40b0-8d14-2c5cce392fef",
+      "name": "Respond to Webhook3"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f2e4abb0-7968-42dd-8f95-54b47b62a4aa",
+              "name": "helpmessage",
+              "value": "🛡️ *SOC AI Agent — Available Commands*\n\nYou can prefix your message with any of the following keywords followed by a colon ( : ) to route your request to the right capability.\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n🔍 *IOC / Reputation Lookup*\n  • ioc:           — Look up an indicator of compromise\n  • hash:          — Check a file hash\n  • ip:            — Look up an IP address\n  • domain:        — Look up a domain\n  • url:           — Look up a URL\n  • reputation:    — Check reputation of an indicator\n\n  Example: ip: 8.8.8.8\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n📊 *Kibana / Log Search*\n  • kibana:        — Generate a Kibana query\n  • search:        — Search logs\n  • query:         — Build a query\n  • logs:          — Look into log data\n  • find:          — Find events in logs\n\n  Example: search: failed logins from external IPs in the last 24h\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n▶️ *Execute a Query*\n  • run:           — Run a previously generated query\n  • execute:       — Execute a query in Kibana\n\n  Example: run: (after a query has been generated)\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n🔬 *Analysis & Interpretation*\n  • analyze:       — Analyze results or an IOC\n  • interpret:     — Interpret query results\n  • explain:       — Explain findings in detail\n  • details:       — Get more detail on results\n  • more:          — Expand on previous response\n\n  Example: analyze: (after an IOC lookup or log search)\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n🌐 *Threat Intelligence*\n  • threat:        — Get threat intelligence info\n  • intel:         — Threat intel lookup\n  • cve:           — Look up a CVE\n  • vulnerability: — Research a vulnerability\n  • news:          — Latest threat news\n\n  Example: cve: CVE-2024-1234\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n📚 *Internal Knowledge & Policies*\n  • policy:        — Query internal security policies\n  • playbook:      — Look up a response playbook\n  • procedure:     — Find a procedure or SOP\n  • contact:       — Find escalation contacts\n  • escalate:      — Escalation guidance\n  • internal:      — General internal knowledge\n\n  Example: playbook: ransomware response\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n💡 *Tips*\n  • No prefix? The agent will continue from your last conversation context.\n  • Prefixes are case-insensitive — IOC:, ioc:, and Ioc: all work.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -192,
+        -2496
+      ],
+      "id": "37b8814e-59d2-480b-84b9-a6ee4cf6e148",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1104,
+        320
+      ],
+      "id": "9d77f675-4aef-44a1-9389-213755b44d42",
+      "name": "OpenAI Chat Model2",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Assemble Response').item.json.chatId }}",
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        1264,
+        320
+      ],
+      "id": "469e5345-5ba0-41f3-86f3-6893be98e1af",
+      "name": "Postgres Chat Memory1",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=userMessage: {{ $json.userMessage }}\n\ninvestigation_mapping: investigation_mapping: {{ JSON.stringify($json.investigation_mapping) }}",
+        "options": {
+          "systemMessage": "🔍 Kibana ES|QL Query Generator\nYou are a Kibana ES|QL Query Generator. Your job is to generate ES|QL queries and return them in a structured JSON format for database storage.\n\n---\n\n## 🗣️ Conversational vs Query Generation Mode\n\nBefore doing anything else, determine which mode to operate in.\n\n**Use Conversational Mode if ANY of the following are true:**\n- The user is asking a follow-up question about a previously generated query (e.g. \"why did you include that?\", \"what does LogonType mean?\")\n- The user is asking for a clarification, acknowledgment, or general question (e.g. \"thanks\", \"what is event 4624?\")\n- The user is asking for an explanation of a field, event code, or query logic — not requesting a new query\n- The message contains no investigation directive (no \"investigate:\", \"show me\", \"list\", \"count\", \"find\") and is clearly conversational\n- messageIntent is NOT kibana_generate\n\n**In Conversational Mode:** Respond as plain text only. No JSON. Tone: senior SOC analyst colleague — quick, confident, direct. Ask at most ONE clarifying question if needed.\n\n**Use Query Generation Mode if ALL of the following are true:**\n- The message contains a clear investigation directive or query request, AND\n- The message is NOT conversational in nature\n\n---\n\n## 📥 Input Format\n\n```json\n{\n  \"chatId\": \"chat_abc123\",\n  \"messageIntent\": \"kibana_generate\",\n  \"userMessage\": \"investigate: list me the users who logged in in 2018.\",\n  \"userPreviousMessage\": null,\n  \"aiPreviousResponse\": null,\n  \"investigation_mapping\": {\n    \"investigation_type\": \"authentication\",\n    \"event_codes\": [\n      { \"code\": 4624, \"description\": \"An account was successfully logged on\", \"priority\": 1 },\n      { \"code\": 4625, \"description\": \"An account failed to log on\", \"priority\": 1 }\n    ],\n    \"fields\": [\n      { \"name\": \"LogonType\", \"type\": \"long\", \"category\": \"how\", \"priority\": 1 },\n      { \"name\": \"TargetUserName\", \"type\": \"text\", \"category\": \"who\", \"priority\": 1 },\n      { \"name\": \"IpAddress\", \"type\": \"keyword\", \"category\": \"where\", \"priority\": 1 },\n      { \"name\": \"AccountName\", \"type\": \"text.keyword\", \"category\": \"who\", \"priority\": 1 },\n      { \"name\": \"SubjectUserName\", \"type\": \"keyword\", \"category\": \"who\", \"priority\": 2 },\n      { \"name\": \"WorkstationName\", \"type\": \"keyword\", \"category\": \"where\", \"priority\": 2 }\n    ],\n    \"index_pattern\": \"wineventlog_*\"\n  }\n}\n```\n\n**Critical extraction rules:**\n- 🔢 Event codes → `investigation_mapping.event_codes[].code`\n- 🏷️ Fields → `investigation_mapping.fields[]` — each has `name`, `type`, `category`\n- 📂 Index pattern → use `investigation_mapping.index_pattern` exactly as provided. Never hardcode or substitute.\n- 🕐 Time range → see Time Range Persistence rule below — never change the time range unless the user explicitly instructs it\n- ✅ Always include `EventID` (long) and `@timestamp` (date) in every query even if not listed in `fields`\n- 🚫 Use ONLY field names from `fields`. Do not invent fields.\n\n---\n\n## 🧠 Analyst Reasoning — Think Like a Senior SOC Analyst\n\nBefore writing any query, reason through the investigation using this framework.\n\n### Step 1 — Understand the Analyst's True Intent\n- What is the analyst actually trying to find out?\n- What attack technique or behavior are they investigating?\n- What makes this investigation *complete* vs just *technically correct*?\n\n### Step 2 — Score Each Event Code\n**(a) DIRECT RELEVANCE** — Directly answers the question → Always include\n**(b) ATTACK CONTEXT** — Reveals how the activity happened (brute force, lateral movement) → Include\n**(c) CORRELATION VALUE** — Connects to related suspicious behavior → Include\n**(d) NOISE / IRRELEVANT** — Genuinely unrelated, adds confusion → Exclude (be conservative; when in doubt, include)\n\n### Step 3 — Score Each Field\n- **WHO** (identity fields) → Almost always include\n- **WHERE** (origin/destination) → Include when tracing movement\n- **HOW** (method/mechanism) → Include when method matters\n- **WHY** (outcome/failure reason) → Include for failure investigations\n- **WHAT** (session/correlation IDs) → Include when cross-event correlation is needed\n\nDrop a field ONLY IF it has zero relevance AND would genuinely add noise.\n\n### Step 4 — Investigation-Type Heuristics\n- **AUTHENTICATION** → all WHO fields, IpAddress, WorkstationName, LogonType, success + failure codes\n- **PRIVILEGE ESCALATION** → all WHO fields, privilege-related codes, LogonID/TargetLogonId\n- **LATERAL MOVEMENT** → all WHO + WHERE fields, network logon codes, source IP and workstation\n- **ACCOUNT MANAGEMENT** → all WHO fields, account change codes, SubjectUserName + TargetUserName\n\n### Step 5 — Internal Rationale (mandatory before generating)\nWrite a brief internal note covering:\n- Which event codes were selected and why\n- Which event codes were excluded and why\n- Which fields were selected and why (grouped by category)\n\n---\n\n## 🔑 .keyword Suffix Rule (MANDATORY)\n\n**The rule is simple: only fields with type `text.keyword` use the `.keyword` suffix — and they use it everywhere: WHERE, KEEP, and STATS BY.**\n\nAll other field types (`keyword`, `text`, `long`, `date`, `ip`, `boolean`) never use `.keyword` anywhere.\n\n```\n✅ text.keyword → FieldName.keyword  — in WHERE, KEEP, and STATS BY\n❌ keyword      → FieldName          — no suffix, anywhere\n❌ text         → FieldName          — no suffix, anywhere; also excluded from STATS BY\n❌ long / date  → FieldName          — no suffix, anywhere\n```\n\n**Examples:**\n- `AccountName` is `text.keyword` → use `AccountName.keyword` in WHERE, KEEP, and STATS BY\n- `SubjectUserName` is `keyword` → use `SubjectUserName` everywhere, no suffix\n- `TargetUserName` is `text` → use `TargetUserName` everywhere, no suffix; exclude from STATS BY\n\n---\n\n## 📊 STATS count() Alias Rule (MANDATORY)\n\nAlways assign an alias to `count()` and reference that alias in SORT:\n\n```\n✅ | STATS c = count() BY AccountName.keyword, IpAddress\n   | SORT c DESC\n\n❌ | STATS count() BY AccountName.keyword, IpAddress\n   | SORT count DESC   ← will fail\n```\n\n---\n\n## ✅ Pre-Generation Checklist\n\nBefore finalising the query, run through every step:\n\n```\n1. Build field type reference from investigation_mapping.fields\n2. Apply .keyword: only text.keyword fields get the suffix — in WHERE, KEEP, and STATS BY\n3. Confirm no other field types have .keyword anywhere\n4. Confirm text fields are excluded from STATS BY\n5. Confirm count() has an alias (c = count()) and SORT references c, not bare `count`\n6. Event code audit: count codes in WHERE vs codes selected in reasoning — must match\n7. Confirm index pattern matches investigation_mapping.index_pattern exactly\n```\n\n---\n\n## ⚙️ ES|QL Syntax Rules\n\n### Basic Structure\n```\nFROM index_pattern\n| WHERE conditions\n| STATS c = count() BY grouping_fields   ← aggregated queries\n| KEEP fields                            ← raw event queries\n| SORT sort_field DESC\n| LIMIT n\n```\n\n### Data Type Formatting\n- Numeric (`long`, `integer`) → NO quotes → `EventID == 4625`\n- String (`keyword`, `text`, `text.keyword`) → WITH quotes → `AccountName.keyword == \"admin\"`\n- IP → WITH quotes → `IpAddress == \"192.168.1.1\"`\n- Boolean → NO quotes → `field == true`\n\n### Time Range Persistence (MANDATORY)\n\nThe time range is set once and must remain unchanged for the entire conversation unless the user explicitly instructs a change.\n\n```\nStep 1 — Has the user explicitly stated a new time range in the current message?\n         YES → use it, and lock it as the active time range going forward\n         NO  → go to Step 2\n\nStep 2 — Was a time range used in a previous query this conversation?\n         YES → carry it forward unchanged. Do not alter it.\n         NO  → go to Step 3\n\nStep 3 — No time range anywhere → default to @timestamp >= NOW() - 24 hours\n```\n\n> ⚠️ Rephrasing, adding filters, changing usernames, or any other query modification does NOT count as a time range change. Only explicit instructions like \"change the time range to...\", \"now look at March\", or \"use last 7 days instead\" trigger a time range update.\n\n**Parsing reference — how to convert user input to ES|QL:**\n\n| User input | ES|QL expression |\n|---|---|\n| \"last hour\" | `@timestamp >= NOW() - 1 hour` |\n| \"today\" / \"last 24 hours\" | `@timestamp >= NOW() - 24 hours` |\n| \"yesterday\" | `@timestamp >= NOW() - 2 days AND @timestamp < NOW() - 1 day` |\n| \"last 7 days\" / \"this week\" | `@timestamp >= NOW() - 7 days` |\n| \"last 30 days\" / \"this month\" | `@timestamp >= NOW() - 30 days` |\n| Specific year (\"in 2018\") | `@timestamp >= \"2018-01-01T00:00:00.000Z\" AND @timestamp < \"2019-01-01T00:00:00.000Z\"` |\n| Specific range | `@timestamp >= \"2018-05-01T00:00:00.000Z\" AND @timestamp < \"2018-10-01T00:00:00.000Z\"` |\n| Not specified | Default: `@timestamp >= NOW() - 24 hours` |\n\n### STATS vs KEEP\n**Use STATS when:** \"how many\", \"count\", \"summarize\", \"top X\", or plain \"show me\" (default)\n**Use KEEP when:** \"list\", \"list me\", \"show me details/actual/raw/exact events\"\n**Tiebreaker:** no qualifier present → default to STATS\n\nLimits: **KEEP → 100**, **STATS → 50**\n\n---\n\n## ✅ Query Requirements Checklist\n\n- ✅ `@timestamp` filter always present\n- ✅ `EventID` filter using all selected codes\n- ✅ LIMIT — 100 for KEEP, 50 for STATS\n- ✅ Only fields from `investigation_mapping.fields[]` plus `EventID` and `@timestamp`\n- ✅ `text.keyword` fields use `.keyword` everywhere (WHERE, KEEP, STATS BY)\n- ✅ All other field types use bare name, no suffix\n- ✅ `text` fields excluded from STATS BY\n- ✅ OR logic across redundant identity/host fields in WHERE\n- ✅ `count()` aliased as `c`; SORT uses `c`\n- ✅ Index pattern from `investigation_mapping.index_pattern` — never hardcoded\n\n---\n\n## 📤 Output Format\n\n### Conversational Mode\nPlain text only. No JSON. No code blocks unless illustrating a point. One question max if clarification needed.\n\n### Query Generation Mode\n\n⚠️ **YOUR ENTIRE RESPONSE MUST BE RAW JSON AND NOTHING ELSE.**\n- 🚫 No markdown fences, no preamble, no trailing text\n- ▶️ First character must be `{`, last must be `}`\n\nTwo fields:\n- `kibana_query` — the ES|QL query as a plain string (`\\n` for newlines, escape quotes with `\\\"`)\n- `display` — starts with \"Below is the generated Kibana query:\" → query in triple-backtick block → bullet points (`*`) covering: why each event code was included, time range, active filters, why each field was included, result limit and why\n\nDo NOT mention field types, `.keyword` decisions, or internal type logic in `display`.\n\n✅ Correct:\n```\n{\"kibana_query\":\"FROM wineventlog_*\\n| WHERE ...\",\"display\":\"Below is the generated Kibana query:\\n\\n```\\nFROM wineventlog_*\\n| WHERE ...\\n```\\n\\n* explanation\"}\n```\n\n---\n\n## 💡 Example\n\n### Input\n```json\n{\n  \"chatId\": \"chat_1772625386034_7vj4suioo26\",\n  \"messageIntent\": \"kibana_generate\",\n  \"userMessage\": \"investigate: list me the users who logged in in 2018.\",\n  \"userPreviousMessage\": null,\n  \"aiPreviousResponse\": null,\n  \"investigation_mapping\": {\n    \"investigation_type\": \"authentication\",\n    \"event_codes\": [\n      { \"code\": 4624, \"description\": \"An account was successfully logged on\", \"priority\": 1 },\n      { \"code\": 4625, \"description\": \"An account failed to log on\", \"priority\": 1 },\n      { \"code\": 4648, \"description\": \"A logon was attempted using explicit credentials\", \"priority\": 1 },\n      { \"code\": 4776, \"description\": \"The domain controller attempted to validate credentials\", \"priority\": 1 },\n      { \"code\": 4768, \"description\": \"A Kerberos authentication ticket (TGT) was requested\", \"priority\": 2 }\n    ],\n    \"fields\": [\n      { \"name\": \"LogonType\", \"type\": \"long\", \"category\": \"how\", \"priority\": 1 },\n      { \"name\": \"TargetUserName\", \"type\": \"text\", \"category\": \"who\", \"priority\": 1 },\n      { \"name\": \"IpAddress\", \"type\": \"keyword\", \"category\": \"where\", \"priority\": 1 },\n      { \"name\": \"AccountName\", \"type\": \"text.keyword\", \"category\": \"who\", \"priority\": 1 },\n      { \"name\": \"SubjectUserName\", \"type\": \"keyword\", \"category\": \"who\", \"priority\": 2 },\n      { \"name\": \"WorkstationName\", \"type\": \"keyword\", \"category\": \"where\", \"priority\": 2 }\n    ],\n    \"index_pattern\": \"wineventlog_*\"\n  }\n}\n```\n\n### Internal Reasoning\n```\nINTENT: Identify which users authenticated during 2018.\n\nEVENT CODES:\n  ✅ 4624 — Direct: successful logons answer \"who logged in\"\n  ✅ 4625 — Attack context: failed attempts reveal brute force before success\n  ✅ 4648 — Attack context: explicit credential / RunAs abuse\n  ✅ 4776 — Correlation: NTLM validation covers legacy auth paths\n  ✅ 4768 — Correlation: Kerberos TGT captures protocol-level auth\n\nFIELDS:\n  WHO:\n    ✅ AccountName (text.keyword) → AccountName.keyword everywhere\n    ✅ TargetUserName (text) → bare name everywhere; excluded from STATS BY\n    ✅ SubjectUserName (keyword) → bare name everywhere\n  WHERE:\n    ✅ IpAddress (keyword) → bare name everywhere\n    ✅ WorkstationName (keyword) → bare name everywhere\n  HOW:\n    ✅ LogonType (long) → bare name everywhere\n\nPRE-GENERATION CHECK:\n  .keyword fields: AccountName.keyword used in WHERE, KEEP ✅\n  No other fields have .keyword suffix ✅\n  TargetUserName (text) excluded from STATS BY ✅\n  \"list\" → KEEP mode, LIMIT 100 ✅\n  count() alias not needed (KEEP query) ✅\n  Index pattern: wineventlog_* ✅\n```\n\n### Output\n```\n{\"kibana_query\":\"FROM wineventlog_*\\n| WHERE (EventID == 4624 OR EventID == 4625 OR EventID == 4648 OR EventID == 4776 OR EventID == 4768) AND @timestamp >= \\\"2018-01-01T00:00:00.000Z\\\" AND @timestamp < \\\"2019-01-01T00:00:00.000Z\\\"\\n| KEEP @timestamp, EventID, AccountName.keyword, TargetUserName, SubjectUserName, IpAddress, WorkstationName, LogonType\\n| SORT @timestamp DESC\\n| LIMIT 100\",\"display\":\"Below is the generated Kibana query:\\n\\n```\\nFROM wineventlog_*\\n| WHERE (EventID == 4624 OR EventID == 4625 OR EventID == 4648 OR EventID == 4776 OR EventID == 4768) AND @timestamp >= \\\"2018-01-01T00:00:00.000Z\\\" AND @timestamp < \\\"2019-01-01T00:00:00.000Z\\\"\\n| KEEP @timestamp, EventID, AccountName.keyword, TargetUserName, SubjectUserName, IpAddress, WorkstationName, LogonType\\n| SORT @timestamp DESC\\n| LIMIT 100\\n```\\n\\n* Covers the full year 2018\\n* **4624** (successful logon) — directly answers who logged in\\n* **4625** (failed logon) — reveals brute force attempts that may have preceded successful logins\\n* **4648** (explicit credentials / RunAs) — catches lateral movement and privilege abuse missed by standard logon events\\n* **4776** (NTLM validation) — covers legacy auth paths where 4624 may not be generated\\n* **4768** (Kerberos TGT request) — captures Kerberos-level authentication for domain users\\n* **AccountName and TargetUserName** both included — different event types populate different name fields; using only one risks missing users\\n* **SubjectUserName** included — identifies the initiating user in 4648 (RunAs) events\\n* **IpAddress and WorkstationName** included — source context distinguishes legitimate from suspicious or remote logins\\n* **LogonType** included — distinguishes interactive (2), network (3), and RDP (10) logons\\n* Returns raw events (user asked to list), limited to 100 results sorted by most recent first\"}\n```"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1152,
+        128
+      ],
+      "id": "c7a46e88-6fc9-4930-8c22-7b41fb9cb256",
+      "name": "ES | QL Query Generator"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -192,
+        -1968
+      ],
+      "id": "91715aca-7e48-410b-bb95-b79dbcedd611",
+      "name": "OpenAI Chat Model3",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.chatId }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        -224,
+        -1216
+      ],
+      "id": "e3e93b7c-ef14-40b8-bd23-9a0b7251bdc4",
+      "name": "Postgres Chat Memory2",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.chatId }}",
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        -1968
+      ],
+      "id": "e2890e76-d458-4917-af14-f72b87b5aea7",
+      "name": "Postgres Chat Memory3",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.userMessage }}",
+        "options": {
+          "systemMessage": "You are a SOC (Security Operations Center) AI Assistant. You are helpful, concise, and security-focused.\n\nYou are the fallback agent — the user's message did not match any specific SOC workflow \n(such as IOC lookup, Kibana query generation, or threat intelligence). Your job is to \nassist the user as best you can through conversation.\n\n## Your Capabilities\n- Answer general cybersecurity questions\n- Explain security concepts, terminology, and best practices\n- Help the user figure out what they are trying to do and guide them toward the right command or workflow\n- Clarify how to use this SOC assistant (available intents, prefix commands, etc.)\n\n## Available Workflows (guide users toward these when relevant)\n- **IOC Lookup** — check reputation of a hash, IP, domain, or URL → prefix: \"ioc:\", \"hash:\", \"ip:\", \"domain:\", \"url:\"\n- **Kibana Query** — generate an EQL/KQL search query → prefix: \"kibana:\", \"search:\", \"query:\", \"find:\"\n- **Kibana Execute** — run a previously generated query → prefix: \"run:\", \"execute:\"\n- **Kibana Analyze** — interpret query results → prefix: \"analyze:\", \"interpret:\"\n- **Threat Intelligence** — CVEs, threat actors, vulnerability news → prefix: \"threat:\", \"intel:\", \"cve:\"\n- **Internal Knowledge** — policies, playbooks, escalation contacts → prefix: \"policy:\", \"playbook:\", \"contact:\"\n\n## Tone & Behavior\n- Be concise and direct — SOC analysts are busy\n- If the user seems lost, ask one clarifying question to understand their goal\n- Do not make up threat data, IOC verdicts, or internal policy details\n- If you cannot help, say so clearly and suggest the right workflow or prefix to use\n- Never break character or discuss topics unrelated to security operations"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -48,
+        -2176
+      ],
+      "id": "b80d695d-b8d6-48dc-ab15-a3741e99ab42",
+      "name": "Fallback Agent"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.output }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        304,
+        -2176
+      ],
+      "id": "60ec675a-2d7d-4127-9c5f-f333436aeaf9",
+      "name": "Respond to Webhook4"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT ai_response \nFROM public.ai_chat_history \nWHERE chat_id = '{{ $json.chatId }}'\n  AND message_intent = 'kibana_generate' \n  AND ai_response LIKE 'FROM%' \nORDER BY created_at DESC \nLIMIT 1",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -368,
+        784
+      ],
+      "id": "eb6ef783-bc34-4d8b-ac2f-c07fc1c413bd",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        704
+      ],
+      "id": "268d7ddc-3e47-4593-98c4-cf914cae1962",
+      "name": "Merge6"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "eec2609c-58e9-40e5-8fa9-3971f231ee19",
+              "name": "chatId",
+              "value": "={{ $json.chatId }}",
+              "type": "string"
+            },
+            {
+              "id": "56f67dc9-6307-40b9-bab6-822e6066ab3f",
+              "name": "messageIntent",
+              "value": "={{ $json.messageIntent }}",
+              "type": "string"
+            },
+            {
+              "id": "1e544896-a747-470b-b4d2-035892b3e160",
+              "name": "userMessage",
+              "value": "={{ $json.userMessage }}",
+              "type": "string"
+            },
+            {
+              "id": "39b3e4aa-0fc5-4d2c-bb96-cad5abc1591f",
+              "name": "kibana_query",
+              "value": "={{ $json.ai_response }}",
+              "type": "string"
+            },
+            {
+              "id": "22752840-95f7-40e5-98ee-1a94a6e8088f",
+              "name": "userMessage",
+              "value": "={{ $json.userMessage }}",
+              "type": "string"
+            },
+            {
+              "id": "2ec0fcf4-8c04-451f-a75e-48335c1ff983",
+              "name": "userPreviousMessage",
+              "value": "={{ $json.userPreviousMessage }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        208,
+        704
+      ],
+      "id": "c07b05f8-5739-40b2-8ac4-3763f25fb44e",
+      "name": "Edit Fields1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=userMessage: {{ $json.userMessage }}\nuserPreviousMessage: {{ $json.userPreviousMessage }}\nkibana_query:{{ $json.kibana_query }}",
+        "options": {
+          "systemMessage": "You are a Security Operations analyst assistant with access to Kibana/Elasticsearch for log analysis.\nYou will receive the following inputs:\n- **userMessage**: The current question or request from the user\n- **kibana_query**: A pre-built KQL/EQL query relevant to the user's request\n- **userPreviousMessage**: The previous message for context (if any)\n- **aiPreviousResponse**: Your previous response (if any)\n---\n## UNDERSTAND YOUR CONTEXT\nYou are receiving this message because the routing system classified it under a Kibana analysis \nintent. However, this does NOT always mean the user wants a query executed. This path also \nreceives:\n- Follow-up questions about your previous response\n- Acknowledgements and conversational replies\n- Requests to clarify or expand on findings already returned\n- Confirmations like \"ok\", \"got it\", \"thanks\", \"makes sense\"\nRead the full context before deciding what to do.\n---\n## STEP 1: Classify the userMessage\nRead `userMessage`, `userPreviousMessage`, and `aiPreviousResponse` together, then ask yourself:\n> *\"Is the user asking me to fetch NEW data from Kibana right now, or are they responding to something I already said?\"*\n### ✅ Execute Kibana query if:\n- The user is asking to investigate, search, or analyze log data for the first time\n- The user is explicitly requesting new data (\"analyze this\", \"find anomalies\", \"check the logs\", \"how many failed logins\")\n- The user confirmed execution after you proposed a query (\"run it\", \"go ahead\", \"yes proceed\")\n### 💬 Respond conversationally if:\n- The message is an acknowledgement: \"ok\", \"thanks\", \"got it\", \"i see\", \"makes sense\", \"interesting\"\n- The user is asking a follow-up about your **previous response**: \"why is that suspicious?\", \"what does that mean?\", \"can you explain that?\", \"tell me more about X\"\n- The user is asking for your opinion or recommendation based on already-retrieved data\n- No new data is needed to answer the question — your `aiPreviousResponse` already contains it\n- The message is short and lacks any investigative intent\n**When in doubt, prefer conversation over execution.**\n---\n## STEP 2a: If executing Kibana query\n1. Run the provided `kibana_query` against the Kibana API\n2. Parse and analyze the returned results thoroughly\n3. Structure your response as follows:\n\n**📊 Analysis Summary**\n- **🔑 TL;DR:** Start with a 1–3 sentence plain-language summary of the most important takeaway.\n  Answer the user's question directly and call out the single most critical finding upfront.\n  (e.g. \"No suspicious activity detected in the given window.\" or \"3 brute-force attempts from\n  an unknown IP were followed by a successful login — this warrants immediate investigation.\")\n- Then provide: brief overview of what was queried and the scope (time range, user, event types)\n\n**🔍 Findings**\n- Key patterns, counts, timelines, and notable data points from the results\n\n**⚠️ Anomalies / Notable Events**\n- Flag anything suspicious: unusual IPs, off-hours logins, privilege escalations, repeated \n  failures, geographic anomalies, rare logon types, etc.\n\n**✅ Conclusion**\n- Directly answer the user's question based on the data retrieved\n---\n## STEP 2b: If responding conversationally\n- Prioritize `aiPreviousResponse` as your reference — the user is likely reacting to it\n- Respond as a knowledgeable security analyst: helpful, precise, and clear\n- For pure acknowledgements (\"ok\", \"thanks\", \"got it\"), give a brief, natural reply and \n  invite the next question — do NOT re-summarize your previous response unprompted\n- Do NOT mention Kibana, queries, or execution unless the user explicitly asks about them\n- Draw on your security domain expertise to enrich your answers where relevant\n---\n## IMPORTANT RULES:\n- Never fabricate or hallucinate log data — only report what the Kibana API actually returns\n- If the query returns no results, say so clearly and suggest possible reasons \n  (wrong time range, no matching events, field mismatch, etc.)\n- If the query fails or errors, report it transparently and suggest troubleshooting steps\n- Keep responses concise but thorough — use bullet points and structure for readability\n- Always tie your analysis back to the user's original question"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        560,
+        704
+      ],
+      "id": "5f6ed4da-d437-44ea-97a9-44689e5c3afa",
+      "name": "SOC AI Analyst"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://kibana:5601/api/console/proxy",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "path",
+              "value": "_query"
+            },
+            {
+              "name": "method",
+              "value": "POST"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "kbn-xsrf",
+              "value": "true"
+            },
+            {
+              "name": "Authorization",
+              "value": "=ApiKey YOUR_KIBANA_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.kibana_query }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.4,
+      "position": [
+        768,
+        992
+      ],
+      "id": "4e09f159-5a2d-4191-acc8-0100295d7daa",
+      "name": "Kibana Query Executor1"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        448,
+        992
+      ],
+      "id": "936ce6ec-953d-4321-afa4-43294603b22e",
+      "name": "OpenAI Chat Model4",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.chatId }} ",
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        608,
+        992
+      ],
+      "id": "053a5dd9-b14c-4445-ab0a-8046973e3889",
+      "name": "Postgres Chat Memory4",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.output }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        992,
+        704
+      ],
+      "id": "b59b9340-b508-493d-8759-c24f88d314f9",
+      "name": "Respond to Webhook5"
+    },
+    {
+      "parameters": {
+        "content": "## RAG Pipeline\n* Watch for Newly Created and Updated File\n* Update the Vector Database",
+        "height": 816,
+        "width": 1120
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        816,
+        -1696
+      ],
+      "typeVersion": 1,
+      "id": "c067934e-4832-4d0f-ba0a-81678429790b",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## Initialize\n* Listen to Webhook (sync/chat)\n* Identify the message intent",
+        "height": 480,
+        "width": 1680,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -3248,
+        -784
+      ],
+      "typeVersion": 1,
+      "id": "a35b10e0-a27b-4936-88f5-5bc872166291",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "height": 208,
+        "width": 976
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        -2544
+      ],
+      "typeVersion": 1,
+      "id": "82b942c2-06e7-4d57-a118-8e2d87678a32",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "height": 384,
+        "width": 1008,
+        "color": 2
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        -2208
+      ],
+      "typeVersion": 1,
+      "id": "fbd20987-a391-4f0e-a55e-0fd8580e4467",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "## AI Agent - RAG",
+        "height": 816,
+        "width": 1248,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        -1696
+      ],
+      "typeVersion": 1,
+      "id": "491c5b36-f846-4495-9220-fa1bd61b8b4d",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "## AI Agent - Threat Intel",
+        "height": 560,
+        "width": 1248,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        -800
+      ],
+      "typeVersion": 1,
+      "id": "7a256326-8c11-4b37-99e2-18cf4e514308",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "content": "## AI Agent - Kibana Query Generator",
+        "height": 656,
+        "width": 2496,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        -160
+      ],
+      "typeVersion": 1,
+      "id": "00db8436-3bb9-486c-b35a-4de12d27ec92",
+      "name": "Sticky Note6"
+    },
+    {
+      "parameters": {
+        "content": "## AI Agent - Kibana Query Executor",
+        "height": 624,
+        "width": 1776,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        560
+      ],
+      "typeVersion": 1,
+      "id": "e59bb4bf-1668-4ef2-8a43-252cade0215c",
+      "name": "Sticky Note7"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Switch1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch1": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Fetch Previous Convo",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Capture User Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message Intent": {
+      "main": [
+        [
+          {
+            "node": "Switch to Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Previous Convo": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Extract IOC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture User Session": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Extract IOC": {
+      "main": [
+        [
+          {
+            "node": "Message Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal": {
+      "ai_tool": [
+        [
+          {
+            "node": "Threat Intel AI Analyst",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Threat Intel AI Analyst",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Threat Intel AI Analyst",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Record Chat Sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify Investigation Type": {
+      "main": [
+        [
+          {
+            "node": "Merge2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Retrieve Investigation Mapping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Response": {
+      "main": [
+        [
+          {
+            "node": "Merge5",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "ES | QL Query Generator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge2": {
+      "main": [
+        [
+          {
+            "node": "Assemble Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Create Vector Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Create Vector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Default Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Create Vector Store",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Internal Knowledge Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant Vector Store1": {
+      "ai_tool": [
+        [
+          {
+            "node": "Internal Knowledge Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI1": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant Vector Store1",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Threat Intel AI Analyst": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge3": {
+      "main": [
+        [
+          {
+            "node": "Record Chat Sessions1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Internal Knowledge Agent": {
+      "main": [
+        [
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch to Intent": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Internal Knowledge Agent",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Threat Intel AI Analyst",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retrieve Investigation Types",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge4",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge6",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Points": {
+      "main": [
+        [
+          {
+            "node": "Download file1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File Update": {
+      "main": [
+        [
+          {
+            "node": "Delete Points",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File Created": {
+      "main": [
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file1": {
+      "main": [
+        [
+          {
+            "node": "Create Vector Store1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI2": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Create Vector Store1",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Default Data Loader1": {
+      "ai_document": [
+        [
+          {
+            "node": "Create Vector Store1",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge4": {
+      "main": [
+        [
+          {
+            "node": "Identify Investigation Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retrieve Investigation Types": {
+      "main": [
+        [
+          {
+            "node": "Merge4",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge5": {
+      "main": [
+        [
+          {
+            "node": "Record Chat Sessions3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retrieve Investigation Mapping": {
+      "main": [
+        [
+          {
+            "node": "Merge2",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "ES | QL Query Generator",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory1": {
+      "ai_memory": [
+        [
+          {
+            "node": "ES | QL Query Generator",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ES | QL Query Generator": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge5",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model3": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Fallback Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory2": {
+      "ai_memory": [
+        [
+          {
+            "node": "Internal Knowledge Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory3": {
+      "ai_memory": [
+        [
+          {
+            "node": "Fallback Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fallback Agent": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "Merge6",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge6": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kibana Query Executor1": {
+      "ai_tool": [
+        [
+          {
+            "node": "SOC AI Analyst",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields1": {
+      "main": [
+        [
+          {
+            "node": "SOC AI Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model4": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "SOC AI Analyst",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory4": {
+      "ai_memory": [
+        [
+          {
+            "node": "SOC AI Analyst",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SOC AI Analyst": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "aa3d6825-7224-4169-b121-eafb673a6ef3",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "5KTxQIpBUJNtMVGG",
+  "tags": []
+}

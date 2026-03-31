@@ -1,0 +1,127 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body,
+html,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Animations */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.animate-spin { animation: spin 1s linear infinite; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+.animate-pulse { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+
+@keyframes dots {
+  0%, 20% { content: '.'; }
+  40% { content: '..'; }
+  60%, 100% { content: '...'; }
+}
+.loading-dots::after {
+  content: '';
+  animation: dots 1.5s infinite;
+}
+
+/* Panel animations */
+.panel-enter {
+  animation: panelSlideIn 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+.panel-exit {
+  animation: panelSlideOut 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+@keyframes panelSlideIn {
+  from { opacity: 0; transform: translateX(30px) scale(0.98); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes panelSlideOut {
+  from { opacity: 1; transform: translateX(0) scale(1); }
+  to { opacity: 0; transform: translateX(30px) scale(0.98); }
+}
+
+/* Sidebar animations */
+.sidebar-enter {
+  animation: sidebarSlideIn 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+@keyframes sidebarSlideIn {
+  from { opacity: 0; transform: translateX(-100%); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* Smooth transitions */
+.panel-transition {
+  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+              margin 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+              transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.resize-handle {
+  cursor: col-resize;
+  transition: background-color 0.2s, width 0.2s;
+}
+.resize-handle:hover {
+  background-color: rgba(59, 130, 246, 0.6);
+  width: 4px;
+}
+.resize-handle:active {
+  background-color: rgba(59, 130, 246, 0.9);
+  width: 4px;
+}
+
+/* Fade transition */
+.fade-in {
+  animation: fadeIn 0.2s ease-out forwards;
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Sidebar hover */
+.sidebar-hover-zone {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 20px;
+  z-index: 40;
+}
+.sidebar-hover-zone:hover + .sidebar-container,
+.sidebar-container:hover {
+  width: 64px;
+  opacity: 1;
+}
+.sidebar-container {
+  width: 0;
+  opacity: 0;
+  transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1),
+              opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+}
+
+/* Chat area smooth transition */
+.chat-area-smooth {
+  transition: flex 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+              width 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Panel width transition */
+.panel-width-smooth {
+  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
