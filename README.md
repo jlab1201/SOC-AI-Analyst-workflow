@@ -195,14 +195,104 @@ Use prefixes to route your message to the right agent. Without a prefix, the sys
 
 ```
 .
-├── Workflow/
-│   └── SOC_AI_Analyst.json    # n8n workflow (all credentials and org identifiers redacted)
+├── workflows/
+│   ├── SOC_AI_Analyst.json            # Main SOC analyst workflow
+│   ├── Splunk Fields Discovery.json   # Splunk index/field catalog builder
+│   └── Splunk Query Agent.json        # Conversational Splunk query agent
 ├── screenshots/               # Feature screenshots used in README
 ├── src/                       # React frontend source
 ├── dist/                      # Built frontend assets
 ├── index.html
 ├── package.json
 └── README.md
+```
+
+---
+
+## Additional Workflows
+
+### Splunk Fields Discovery
+
+`workflows/Splunk Fields Discovery.json`
+
+A standalone utility workflow that crawls all Splunk indexes, discovers the available fields for each index, and syncs the results into a PostgreSQL table. Outputs serve as the field catalog consumed by the Splunk Query Agent.
+
+**How it works:**
+
+1. Fetches all Splunk indexes via the Splunk REST API
+2. Loops over each index and runs a field discovery search
+3. Parses field metadata from each result
+4. Compares against existing rows in PostgreSQL — inserts new fields, updates changed ones
+
+**Prerequisites:**
+
+- Splunk instance with REST API access
+- PostgreSQL database (same instance as the main workflow is fine)
+
+**Setup:**
+
+1. Import `workflows/Splunk Fields Discovery.json` into n8n
+2. Configure Splunk credentials (base URL + API token) in the HTTP Request nodes
+3. Create the fields table in PostgreSQL:
+
+   ```sql
+   CREATE TABLE splunk_fields (
+     id SERIAL PRIMARY KEY,
+     index_name TEXT NOT NULL,
+     field_name TEXT NOT NULL,
+     field_type TEXT,
+     updated_at TIMESTAMP DEFAULT NOW(),
+     UNIQUE (index_name, field_name)
+   );
+   ```
+
+4. Execute the workflow manually (or schedule it) to populate the catalog
+
+---
+
+### Splunk Query Agent
+
+`workflows/Splunk Query Agent.json`
+
+A conversational AI agent (webhook-based) that accepts natural language questions and translates them into Splunk SPL searches. Uses the field catalog from the Fields Discovery workflow to build accurate, index-aware queries.
+
+**How it works:**
+
+1. Receives a chat message via webhook
+2. Looks up available fields for the relevant index from PostgreSQL
+3. Passes field context to the AI agent along with the user's question
+4. Generates and returns an SPL query (and optionally executes it)
+5. Maintains session memory via n8n Simple Memory nodes
+
+**Prerequisites:**
+
+- Splunk Fields Discovery workflow run at least once (fields table populated)
+- OpenAI API key
+- PostgreSQL database
+
+**Setup:**
+
+1. Import `workflows/Splunk Query Agent.json` into n8n
+2. Configure credentials:
+
+   | Credential | Used By |
+   |---|---|
+   | `OpenAI API` | AI Agent nodes |
+   | `Postgres` | Field catalog lookup |
+   | `Splunk API` | Query execution (if enabled) |
+
+3. Activate the workflow and note the webhook URL
+
+**API Usage:**
+
+```http
+POST /webhook/<your-webhook-path>
+Content-Type: application/json
+
+{
+  "chatId": "user-session-123",
+  "message": "show me failed authentication events from the last 24 hours"
+}
 ```
 
 ---

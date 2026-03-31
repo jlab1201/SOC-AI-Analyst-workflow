@@ -1,0 +1,576 @@
+{
+  "name": "Splunk Fields Discovery",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2848,
+        240
+      ],
+      "id": "bde53223-41f8-46b5-9245-cc6bd789806b",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract only user-created indexes\nconst indexes = $input.first().json.entry\n  .filter(index => {\n    const app = index.acl?.app || index.content?.app || '';\n    return app === 'search' || (!index.name.startsWith('_') && !['main', 'history', 'summary', 'splunklogger'].includes(index.name));\n  })\n  .map(index => ({\n    index_name: index.name,\n    disabled: index.content.disabled || false,\n    total_events: index.content.totalEventCount || 0,\n    datatype: index.content.datatype || 'event'\n  }));\n\nreturn indexes.map(index => ({ json: index }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2320,
+        240
+      ],
+      "id": "51f90d73-612c-4e3e-b4b8-f8f076bd6d1a",
+      "name": "Parse Indexes"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2064,
+        -160
+      ],
+      "id": "6fba690e-4009-426f-860d-9a402567b550",
+      "name": "Loop Over Indexes"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://splunk:8089/services/search/jobs/export",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SPLUNK_TOKEN"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "search",
+              "value": "=search index={{ $json.index_name }} earliest=-7d| fieldsummary |  table field "
+            },
+            {
+              "name": "output_mode",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1696,
+        -144
+      ],
+      "id": "ed78bd40-b84f-4807-a57d-aa02ac1684b3",
+      "name": "Discover Fields for Index"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Splunk field discovery response (NDJSON format)\nconst indexName = $('Loop Over Indexes').item.json.index_name;\nconst response = $input.first().json.data; // Get the 'data' field from response\nconst timestamp = new Date().toISOString();\n\n// Split by newlines and parse each JSON object\nconst lines = response.split('\\n').filter(line => line.trim());\n\nconst fields = [];\nfor (const line of lines) {\n  try {\n    const result = JSON.parse(line);\n    // Extract field name from the result\n    if (result.result && result.result.field) {\n      fields.push({\n        index_name: indexName,\n        field_name: result.result.field,\n        event_code: null,\n        source: 'splunk_api',\n        last_update: timestamp\n      });\n    }\n  } catch (e) {\n    // Skip invalid JSON lines\n    console.log('Skipping invalid line:', line);\n  }\n}\n\n// Filter out internal Splunk fields\nconst filteredFields = fields.filter(f => \n  !f.field_name.startsWith('_') && \n  !f.field_name.startsWith('date_') &&\n  f.field_name.length > 0\n);\n\nreturn filteredFields.map(field => ({ json: field }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1392,
+        -144
+      ],
+      "id": "2153722e-3ec4-42b0-91c8-55115a08d164",
+      "name": "Parse Field Results"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, index_name, field_name, event_code, source, last_update\nFROM splunk_field_mapping\nWHERE index_name = '{{ $('Loop Over Indexes').item.json.index_name }}'\nAND source = 'splunk_api'",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -1072,
+        -192
+      ],
+      "id": "2884c682-1151-41d8-abbf-3b45c94717c1",
+      "name": "Check Existing Fields",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get discovered fields\nconst discoveredFields = $('Parse Field Results').all();\n\n// Try to get existing fields (may be empty)\nlet existingFields = [];\ntry {\n  existingFields = $('Check Existing Fields').all();\n} catch (e) {\n  // No existing fields - first run\n  console.log('No existing fields found');\n}\n\n// Create lookup map\nconst existingMap = new Map();\nfor (const item of existingFields) {\n  const key = `${item.json.index_name}|${item.json.field_name}|${item.json.event_code || 'NULL'}`;\n  existingMap.set(key, item.json);\n}\n\nconst toInsert = [];\nconst toUpdate = [];\n\nfor (const field of discoveredFields) {\n  const key = `${field.json.index_name}|${field.json.field_name}|${field.json.event_code || 'NULL'}`;\n  const existing = existingMap.get(key);\n  \n  if (existing) {\n    toUpdate.push({\n      id: existing.id,\n      last_update: field.json.last_update\n    });\n  } else {\n    toInsert.push(field.json);\n  }\n}\n\nreturn [\n  { json: { operation: 'insert', count: toInsert.length, records: toInsert } },\n  { json: { operation: 'update', count: toUpdate.length, records: toUpdate } }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -992,
+        96
+      ],
+      "id": "4300c258-7bf9-40f9-81d1-412faa50784b",
+      "name": "Determine Insert vs Update"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-inserts",
+              "leftValue": "={{ $json.operation }}",
+              "rightValue": "insert",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "has-records",
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        96
+      ],
+      "id": "5a5df863-fd80-4494-8918-b0c6b1ee8d1a",
+      "name": "Has Inserts?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-updates",
+              "leftValue": "={{ $json.operation }}",
+              "rightValue": "update",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "has-records",
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -768,
+        352
+      ],
+      "id": "1e936d3d-3c03-41fd-ae2d-c08e44621433",
+      "name": "Has Updates?"
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list",
+          "cachedResultName": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "splunk_field_mapping",
+          "mode": "list",
+          "cachedResultName": "splunk_field_mapping"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "index_name": "={{ $json.index_name }}",
+            "field_name": "={{ $json.field_name }}",
+            "event_code": "={{ $json.event_code }}",
+            "source": "={{ $json.source }}",
+            "last_update": "={{ $json.last_update }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "index_name",
+              "displayName": "index_name",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "field_name",
+              "displayName": "field_name",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event_code",
+              "displayName": "event_code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_update",
+              "displayName": "last_update",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -208,
+        80
+      ],
+      "id": "8653edf0-d2cb-45e9-9fda-7a8227991257",
+      "name": "Insert New Fields",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE splunk_field_mapping\nSET last_update = '{{ $json.records[0].last_update }}'::timestamp\nWHERE id = {{ $json.records[0].id }}\nAND source = 'splunk_api'",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -272,
+        336
+      ],
+      "id": "a05d881d-9de8-4f78-aefe-11485622a8e6",
+      "name": "Update Existing Fields",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://splunk:8089/services/data/indexes",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "output_mode",
+              "value": "json"
+            },
+            {
+              "name": "count",
+              "value": "0"
+            },
+            {
+              "name": "search",
+              "value": "disabled=0"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SPLUNK_TOKEN"
+            }
+          ]
+        },
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -2544,
+        240
+      ],
+      "id": "e3f76e8b-d5c9-4ced-86a1-9fa1732abc54",
+      "name": "Get Splunk Indexes1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Expand records array into individual items for bulk insert\nconst records = $input.first().json.records;\n\nreturn records.map(record => ({ json: record }));\n\nInput: { records: [{field1}, {field2}, ...{field36}] }"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -512,
+        0
+      ],
+      "id": "1d773b98-19c4-49cd-9773-c552cb0e9043",
+      "name": "Code in JavaScript"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Get Splunk Indexes1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Indexes": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Indexes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Indexes": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Discover Fields for Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover Fields for Index": {
+      "main": [
+        [
+          {
+            "node": "Parse Field Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Field Results": {
+      "main": [
+        [
+          {
+            "node": "Check Existing Fields",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Determine Insert vs Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing Fields": {
+      "main": [
+        [
+          {
+            "node": "Determine Insert vs Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Determine Insert vs Update": {
+      "main": [
+        [
+          {
+            "node": "Has Inserts?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Has Updates?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Inserts?": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Updates?": {
+      "main": [
+        [
+          {
+            "node": "Update Existing Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert New Fields": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Indexes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Existing Fields": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Indexes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Splunk Indexes1": {
+      "main": [
+        [
+          {
+            "node": "Parse Indexes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Insert New Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "3d70037b-6ad1-4bb8-8845-6dfdbb22f7fe",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "5m8EM7KISxTKfLxq",
+  "tags": []
+}

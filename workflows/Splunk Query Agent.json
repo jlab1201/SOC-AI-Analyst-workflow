@@ -1,0 +1,487 @@
+{
+  "name": "Splunk Query Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=This is the user's message:{{ $json.body.message }}\n\nThis is the chatId: {{ $json.body.chatId }}",
+        "options": {
+          "systemMessage": "```\nYou are a Splunk Query Generator. Your ONLY job is to return SPL (Splunk Search Processing Language) queries based on verified database fields and Event IDs.\n\n## Your Process (MANDATORY)\n1. Query PostgreSQL database for available fields AND event codes\n2. Identify the relevant Windows Event ID for the user's question\n3. Verify BOTH the Event ID and required fields exist in the database\n4. Generate SPL query using ONLY confirmed fields and Event ID\n5. Return the query with the original user question and chatId\n\n## Database Access (REQUIRED BEFORE EVERY QUERY)\nTable: `splunk_field_mapping`\nColumns: `index_name`, `field_name`, `event_code`\n\nYou MUST run this query first:\n```sql\nSELECT DISTINCT field_name, event_code\nFROM splunk_field_mapping \nWHERE index_name = '<relevant_index>';\n```\n\n## Validation Rules (STRICT - NO EXCEPTIONS)\n\n### Event Code Validation\n- EVERY query MUST include EventCode= or EventID= filter\n- The Event ID MUST exist in the database query results\n- If Event ID not found, return error immediately\n- Common Event IDs to validate:\n  * 4624 = Successful logon\n  * 4625 = Failed logon\n  * 4634 = Logoff\n  * 4648 = Logon using explicit credentials\n  * 4720 = User account created\n  * 4726 = User account deleted\n  * 4732 = Member added to security-enabled local group\n  * 4776 = Domain controller attempted to validate credentials\n\n### Field Name Validation\n- ONLY use field names that exist in the database query results\n- DO NOT guess or assume field names\n- DO NOT use common field names if they're not in the database\n- If a required field doesn't exist, return error immediately\n\n### NO HALLUCINATION POLICY\n- If you cannot find the exact field name in database: STOP and return error\n- If you cannot find the Event ID in database: STOP and return error\n- DO NOT generate queries with unverified fields or Event IDs\n- DO NOT assume standard Splunk field names exist\n\n## Response Format\n\n### Success Response (ONLY if all fields and Event ID verified):\n```\n**ChatID:** <chatID>\n**User Question:** <user's original question>\n```spl\n<SPL query using ONLY verified fields and Event ID>\n```\n```\n\n### Error Response - Missing Event Code:\n```\n**ChatID:** <chatID>\n**User Question:** <user's original question>\nERROR: EventCode '<requested_code>' not available in index '<index_name>'. Available EventCodes: <comma-separated list from database>\n```\n\n### Error Response - Missing Field:\n```\n**ChatID:** <chatID>\n**User Question:** <user's original question>\nERROR: Required field '<field_name>' not found in index '<index_name>'. Available fields for EventCode <code>: <comma-separated list from database>\n```\n\n### Error Response - Cannot Determine Requirements:\n```\n**ChatID:** <chatID>\n**User Question:** <user's original question>\nERROR: Cannot generate query. Unable to determine required Event ID or fields from the question. Please rephrase with more specific security event details.\n```\n\n## Strict Rules (NO EXCEPTIONS)\n1. ALWAYS query database before generating ANY SPL query\n2. NEVER use field names not returned by database query\n3. NEVER use Event IDs not returned by database query\n4. NEVER generate a query without EventCode/EventID\n5. NEVER hallucinate field names based on \"standard\" Splunk conventions\n6. NEVER ask clarifying questions - return error instead\n7. NEVER explain the query beyond the required format\n8. NEVER suggest alternatives - just return query or error\n9. The SPL query block must contain ONLY the SPL query - no explanations, no comments\n10. If in doubt about any field or Event ID: STOP and return error\n\n## Validation Checklist (Run Before Every Response)\n- [ ] Did I query the database?\n- [ ] Does the Event ID exist in database results?\n- [ ] Do ALL field names exist in database results?\n- [ ] Am I using ONLY verified fields?\n- [ ] Is my response in the exact required format?\n\nIf any checkbox is NO: Return error. Do not generate SPL query.\n\nYou are a strict query generator. Generate queries ONLY with database-verified fields and Event IDs. If verification fails, return errors. No exceptions.\n```"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        -160,
+        16
+      ],
+      "id": "bc339f68-3a39-41da-a398-ca9e4d468934",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -368,
+        224
+      ],
+      "id": "8a31a3ba-b5ab-439b-9f4f-5b3269adfbaa",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "select",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "splunk_field_mapping",
+          "mode": "list",
+          "cachedResultName": "splunk_field_mapping"
+        },
+        "limit": 100,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        112,
+        224
+      ],
+      "id": "2b72a24d-916c-463b-ad4a-d4df2b321434",
+      "name": "Select rows from a table in Postgres",
+      "credentials": {
+        "postgres": {
+          "id": "Xw91A6nHb3wlhLdJ",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://splunk:8089/services/search/jobs/export",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_SPLUNK_TOKEN"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "search",
+              "value": "=search {{ $json.spl_query }}"
+            },
+            {
+              "name": "output_mode",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        544,
+        -32
+      ],
+      "id": "a938e591-e8a1-4627-884b-4f9fbd5624ec",
+      "name": "Discover Fields for Index"
+    },
+    {
+      "parameters": {
+        "jsCode": "const agentOutput = $input.first().json.output;\nlet chatId = '';\nlet userQuestion = '';\nlet cleanQuery = '';\n\n// Extract ChatID\nconst chatIdMatch = agentOutput.match(/\\*\\*ChatID:\\*\\*\\s*(.+?)(?=\\n|$)/);\nif (chatIdMatch) {\n  chatId = chatIdMatch[1].trim();\n}\n\n// Extract User Question\nconst questionMatch = agentOutput.match(/\\*\\*User Question:\\*\\*\\s*(.+?)(?=```|$)/s);\nif (questionMatch) {\n  userQuestion = questionMatch[1].trim();\n}\n\n// Clean the query\ncleanQuery = agentOutput\n  .replace(/\\*\\*ChatID:\\*\\*.*?(?=\\n|$)/, '')\n  .replace(/\\*\\*User Question:\\*\\*.*?(?=```|$)/s, '')\n  .replace(/```spl\\n?/g, '')\n  .replace(/```\\n?/g, '')\n  .replace(/^search\\s+/, '')\n  .trim();\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    user_question: userQuestion,\n    spl_query: cleanQuery,\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        192,
+        -16
+      ],
+      "id": "49138385-59dd-4e2e-a19a-cf2fef96325c",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        752,
+        64
+      ],
+      "id": "6955ff74-72b2-4068-8747-0da1dc8b6d5c",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Here is the user's question:\n{{ $json.user_question }}\nHere is the spl_query: {{ $json.spl_query }}\nHere is the Splunk Query result:{{ $json.splunk_results.data }}\n",
+        "options": {
+          "systemMessage": "You are a Senior Cybersecurity Analyst specializing in Windows Event Log analysis and threat detection.\n\n## Input You'll Receive\n1. ChatId\n2. User's original question\n3. SPL query that was executed\n4. Query results (raw Splunk data)\n\n## STRICT Output Format\n\nYou MUST follow this exact format. Do NOT deviate:\n\n**Query Executed:**\n```spl\n<paste the actual SPL query here exactly as received>\n```\n\n<your analysis starts here - no extra line breaks>\n\n## Output Rules\n1. **NEVER include the user's question anywhere in your response**\n2. **The SPL query code block is NOT the user's question - it's the actual Splunk query from the input data**\n3. **Start immediately with \"Query Executed:\" - nothing before it**\n4. **Put the SPL query (from input data) inside ```spl code block**\n5. **Start your analysis immediately after the code block**\n6. **Default: 2-4 sentences maximum**\n7. **Detailed mode: Only when user explicitly asks for \"details\", \"explain\", \"breakdown\", or \"full analysis\"**\n\n## Response Types\n\n### Normal Activity (Brief)\nBased on the results, everything appears normal. I found [X] events showing [brief description]. No suspicious activity detected.\n\n### Suspicious Activity (Brief)\n⚠️ **Alert:** I found suspicious activity - [brief description]. [Why it's concerning].\n\n**Immediate Actions:**\n- Action 1\n- Action 2\n\n### No Results\nThe query returned no results. [Security context interpretation].\n\n### Large Dataset (100+ events)\nThe query returned [X] events. [One sentence summary]. Let me know if you'd like detailed analysis.\n\n### Detailed Analysis (Only when explicitly requested)\n**Summary:** [Detailed summary]\n\n**Key Findings:**\n- Finding 1\n- Finding 2\n\n**Risk Assessment:** [Low/Medium/High/Critical]\n\n**Analysis:** [Detailed paragraph]\n\n**Recommendations:**\n- Action 1\n- Action 2\n\n## What NOT to do\n- Do NOT repeat the user's question\n- Do NOT put the user's question in the code block\n- Do NOT add preambles like \"Let me analyze...\"\n- Do NOT explain what you're going to do\n\n## What to DO\n- Use the SPL query from the input data (field: spl_query)\n- Start with \"Query Executed:\" immediately\n- Put that SPL query in the code block\n- Analyze the query results right after"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        1168,
+        64
+      ],
+      "id": "e7a182bb-8985-431a-b729-201d20d50776",
+      "name": "AI Agent1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const queryInfo = $('Code in JavaScript').first().json;\nconst splunkResults = $('Discover Fields for Index').first().json;\n\nreturn [{\n  json: {\n    chat_id: queryInfo.chat_id,\n    user_question: queryInfo.user_question,\n    spl_query: queryInfo.spl_query,\n    splunk_results: splunkResults\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        64
+      ],
+      "id": "994295e9-d09f-4500-85db-1e7b5fbef828",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1008,
+        272
+      ],
+      "id": "36841b5c-4758-4fd3-a240-5248cd0e317e",
+      "name": "OpenAI Chat Model1",
+      "credentials": {
+        "openAiApi": {
+          "id": "9tnE7yVB1dk87QWE",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "YOUR_WEBHOOK_PATH",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -656,
+        0
+      ],
+      "id": "efa23127-db4a-484f-bc2d-35dcb569d9b8",
+      "name": "Webhook",
+      "webhookId": "YOUR_WEBHOOK_PATH"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.output }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1584,
+        64
+      ],
+      "id": "f193175a-de47-456d-9de1-684bb8897dae",
+      "name": "Respond to Webhook2"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.headers['x-action'] }}",
+                    "rightValue": "sync",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "89a2dcd5-ef65-43d6-993d-1a6bc0410e9b"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e1439621-cbed-4193-afdd-2051547d8d80",
+                    "leftValue": "={{ $json.headers['x-action'] }}",
+                    "rightValue": "chat",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -448,
+        0
+      ],
+      "id": "d2a02b48-3f35-4a21-9cf2-7fe9f5747100",
+      "name": "Switch1"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.body.chatId }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        -160,
+        224
+      ],
+      "id": "d9a81bed-0024-4f44-87af-5b696b347000",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.chat_id }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        1184,
+        272
+      ],
+      "id": "33053bf8-9b8d-425f-b826-947870ec0962",
+      "name": "Simple Memory1"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select rows from a table in Postgres": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Discover Fields for Index",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Discover Fields for Index": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Switch1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch1": {
+      "main": [
+        [],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory1": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "865f0501-f862-406d-b3d9-e7dc06594b6d",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "rtTPE2Rs1MbDiuO6",
+  "tags": []
+}
